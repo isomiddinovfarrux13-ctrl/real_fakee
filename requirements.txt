@@ -1,0 +1,6 @@
+flask
+gunicorn
+torch
+torchvision
+opencv-python-headless
+pillow

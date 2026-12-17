@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Real / Fake Video Tekshirgich</title>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f4f6f9; display: flex; justify-content: center; padding: 40px 16px; }
+    .card { background: #fff; padding: 28px; border-radius: 12px; box-shadow: 0 4px 16px rgba(0,0,0,0.08); max-width: 460px; width: 100%; }
+    h1 { font-size: 22px; margin-top: 0; text-align: center; }
+    input[type="file"] { width: 100%; margin: 16px 0; }
+    button { width: 100%; padding: 12px; background: #2563eb; color: #fff; border: none; border-radius: 8px; font-size: 16px; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+    .result { margin-top: 20px; padding: 16px; border-radius: 8px; text-align: center; }
+    .real { background: #dcfce7; color: #166534; }
+    .fake { background: #fee2e2; color: #991b1b; }
+    .error { margin-top: 16px; color: #b91c1c; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Real / Fake Video Tekshirgich</h1>
+    <form method="POST" enctype="multipart/form-data">
+      <input type="file" name="video" accept="video/*" required>
+      <button type="submit">Tekshirish</button>
+    </form>
+
+    {% if error %}
+      <div class="error">{{ error }}</div>
+    {% endif %}
+
+    {% if result %}
+      <div class="result {{ 'real' if result.label == 'REAL' else 'fake' }}">
+        <h2>Natija: {{ result.label }} ({{ result.confidence }}%)</h2>
+        <p>REAL: {{ result.real_prob }}% | FAKE: {{ result.fake_prob }}%</p>
+        <small>Tekshirilgan kadrlar: {{ result.frames }} ta</small>
+      </div>
+    {% endif %}
+  </div>
+</body>
+</html>
