@@ -1,113 +1,107 @@
-import os
 import tempfile
 import cv2
+import numpy as np
+import streamlit as st
 import torch
 import torch.nn as nn
-from PIL import Image
-from flask import Flask, render_template, request
 from torchvision import models, transforms
+from PIL import Image
 
-app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 30 * 1024 * 1024  # 30 MB limit
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-MODEL_PATH = os.path.join(BASE_DIR, "best.pt")
 CLASSES = ("real", "fake")
+IMG_SIZE = 224
+NUM_FRAMES = 24
+MODEL_PATH = "model.pt"
+
+def build_model():
+    # DIQQAT: Colabda model qanday yaratilgan bo'lsa, xuddi shuni yozing
+    m = models.resnet18(weights=None)
+    m.fc = nn.Linear(m.fc.in_features, 2)
+    return m
+# =====================================================================
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-torch.set_num_threads(2)
 
-val_transform = transforms.Compose([
-    transforms.Resize((224, 224)),
+@st.cache_resource
+def load_model():
+    m = build_model()
+    m.load_state_dict(torch.load(MODEL_PATH, map_location=device))
+    return m.to(device).eval()
+
+tfm = transforms.Compose([
+    transforms.Resize((IMG_SIZE, IMG_SIZE)),
     transforms.ToTensor(),
-    transforms.Normalize(mean=[0.485, 0.456, 0.406],
-                         std=[0.229, 0.224, 0.225]),
+    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
 ])
 
-def load_model():
-    m = models.efficientnet_b0(weights=None)
-    in_features = m.classifier[1].in_features
-    m.classifier = nn.Sequential(
-        nn.Dropout(p=0.4),
-        nn.Linear(in_features, 2),
-    )
-    state_dict = torch.load(MODEL_PATH, map_location=device)
-    m.load_state_dict(state_dict)
-    m.to(device)
-    m.eval()
-    return m
+face_cascade = cv2.CascadeClassifier(
+    cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+
+def crop_face(frame_bgr):
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    faces = face_cascade.detectMultiScale(gray, 1.3, 5)
+    if len(faces) == 0:
+        return frame_bgr
+    x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
+    pad = int(0.2 * max(w, h))
+    y0, x0 = max(0, y - pad), max(0, x - pad)
+    return frame_bgr[y0:y + h + pad, x0:x + w + pad]
+
+def predict_video(path, model):
+    cap = cv2.VideoCapture(path)
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    idxs = np.linspace(0, max(total - 1, 0), NUM_FRAMES).astype(int)
+    probs_list = []
+    for i in idxs:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(i))
+        ok, frame = cap.read()
+        if not ok:
+            continue
+        face = crop_face(frame)
+        img = Image.fromarray(cv2.cvtColor(face, cv2.COLOR_BGR2RGB))
+        x = tfm(img).unsqueeze(0).to(device)
+        with torch.no_grad():
+            probs_list.append(torch.softmax(model(x), dim=1)[0].cpu())
+    cap.release()
+    if not probs_list:
+        return None
+    return torch.stack(probs_list).mean(dim=0)
+
+# ================== SAHIFA ==================
+st.set_page_config(page_title="Deepfake Detector", page_icon="🕵️", layout="centered")
+
+st.markdown("""
+<style>
+.title {text-align:center; font-size:38px; font-weight:800;}
+.sub {text-align:center; color:#888; margin-bottom:25px;}
+.card {padding:22px; border-radius:16px; text-align:center;
+       font-size:28px; font-weight:700; margin-top:15px;}
+.real {background:#e6f7ec; color:#14833b; border:2px solid #14833b;}
+.fake {background:#fdeaea; color:#c62828; border:2px solid #c62828;}
+</style>
+<div class="title">🕵️ Deepfake Detector</div>
+<div class="sub">Video haqiqiymi yoki sun'iy intellekt yasaganmi — tekshiring</div>
+""", unsafe_allow_html=True)
 
 model = load_model()
+file = st.file_uploader("Video yuklang", type=["mp4", "avi", "mov", "mkv"])
 
-def predict_video(video_path, num_frames=12):
-    cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
-        raise ValueError("Videoni ochib bo'lmadi.")
-
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    if total_frames <= 0:
-        cap.release()
-        raise ValueError("Videoda kadrlar topilmadi.")
-
-    step = max(1, total_frames // num_frames)
-    target_indices = {i * step for i in range(num_frames) if i * step < total_frames}
-
-    probs_list = []
-    idx = 0
-
-    with torch.no_grad():
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
-            if idx in target_indices:
-                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                pil_img = Image.fromarray(rgb)
-                tensor_img = val_transform(pil_img).unsqueeze(0).to(device)
-                logits = model(tensor_img)
-                probs = torch.softmax(logits, dim=1).squeeze(0).cpu()
-                probs_list.append(probs)
-            idx += 1
-
-    cap.release()
-
-    if not probs_list:
-        raise ValueError("Kadrlar o'qilmadi.")
-
-    mean_probs = torch.stack(probs_list).mean(dim=0)
-    pred_idx = mean_probs.argmax().item()
-    return {
-        "label": CLASSES[pred_idx].upper(),
-        "confidence": round(mean_probs[pred_idx].item() * 100, 1),
-        "real_prob": round(mean_probs[0].item() * 100, 1),
-        "fake_prob": round(mean_probs[1].item() * 100, 1),
-        "frames": len(probs_list),
-    }
-
-@app.route("/", methods=["GET", "POST"])
-def index():
-    result = None
-    error = None
-
-    if request.method == "POST":
-        file = request.files.get("video")
-        if not file or file.filename == "":
-            error = "Iltimos, video fayl tanlang."
+if file:
+    st.video(file)
+    if st.button("Tekshirish", type="primary", use_container_width=True):
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4") as tmp:
+            tmp.write(file.read())
+            path = tmp.name
+        with st.spinner("Tahlil qilinmoqda..."):
+            probs = predict_video(path, model)
+        if probs is None:
+            st.error("Videodan kadr o'qib bo'lmadi.")
         else:
-            ext = os.path.splitext(file.filename)[1].lower() or ".mp4"
-            with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
-                file.save(tmp.name)
-                tmp_path = tmp.name
-            try:
-                result = predict_video(tmp_path, num_frames=12)
-            except Exception as e:
-                error = f"Xatolik: {e}"
-            finally:
-                if os.path.exists(tmp_path):
-                    os.remove(tmp_path)
-
-    return render_template("index.html", result=result, error=error)
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port)
+            idx = int(probs.argmax())
+            label = CLASSES[idx]
+            conf = float(probs[idx]) * 100
+            css = "real" if label == "real" else "fake"
+            st.markdown(
+                f'<div class="card {css}">{label.upper()} ({conf:.1f}% ishonch)</div>',
+                unsafe_allow_html=True)
+            st.progress(float(probs[0]), text=f"{CLASSES[0]}: {probs[0]*100:.1f}%")
+            st.progress(float(probs[1]), text=f"{CLASSES[1]}: {probs[1]*100:.1f}%")
