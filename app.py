@@ -1,4 +1,7 @@
+import os
 import tempfile
+import urllib.request
+
 import cv2
 import numpy as np
 import streamlit as st
@@ -10,16 +13,20 @@ from PIL import Image
 CLASSES = ("real", "fake")
 IMG_SIZE = 224
 NUM_FRAMES = 24
-MODEL_PATH = "model.pt"
+MODEL_PATH = "best.pt"
+
 
 def build_model():
-    # DIQQAT: Colabda model qanday yaratilgan bo'lsa, xuddi shuni yozing
-    m = models.resnet18(weights=None)
-    m.fc = nn.Linear(m.fc.in_features, 2)
+    m = models.efficientnet_b0(weights=None)
+    m.classifier = nn.Sequential(
+        nn.Dropout(p=0.3),
+        nn.Linear(m.classifier[1].in_features, 2),
+    )
     return m
-# =====================================================================
+
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
 
 @st.cache_resource
 def load_model():
@@ -27,16 +34,44 @@ def load_model():
     m.load_state_dict(torch.load(MODEL_PATH, map_location=device))
     return m.to(device).eval()
 
+
 tfm = transforms.Compose([
     transforms.Resize((IMG_SIZE, IMG_SIZE)),
     transforms.ToTensor(),
     transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
 ])
 
-face_cascade = cv2.CascadeClassifier(
-    cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+
+@st.cache_resource
+def load_face_cascade():
+    name = "haarcascade_frontalface_default.xml"
+    candidates = []
+    try:
+        candidates.append(cv2.data.haarcascades + name)
+    except AttributeError:
+        pass
+    candidates.append(os.path.join(os.path.dirname(cv2.__file__), "data", name))
+    candidates.append(name)
+    for p in candidates:
+        if os.path.exists(p):
+            return cv2.CascadeClassifier(p)
+    try:
+        urllib.request.urlretrieve(
+            "https://raw.githubusercontent.com/opencv/opencv/master/data/haarcascades/" + name,
+            name,
+        )
+        return cv2.CascadeClassifier(name)
+    except Exception:
+        return None
+
+
+face_cascade = load_face_cascade()
+
 
 def crop_face(frame_bgr):
+    # cascade topilmasa, butun kadrdan foydalanamiz
+    if face_cascade is None or face_cascade.empty():
+        return frame_bgr
     gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
     faces = face_cascade.detectMultiScale(gray, 1.3, 5)
     if len(faces) == 0:
@@ -45,6 +80,7 @@ def crop_face(frame_bgr):
     pad = int(0.2 * max(w, h))
     y0, x0 = max(0, y - pad), max(0, x - pad)
     return frame_bgr[y0:y + h + pad, x0:x + w + pad]
+
 
 def predict_video(path, model):
     cap = cv2.VideoCapture(path)
@@ -65,6 +101,7 @@ def predict_video(path, model):
     if not probs_list:
         return None
     return torch.stack(probs_list).mean(dim=0)
+
 
 # ================== SAHIFA ==================
 st.set_page_config(page_title="Deepfake Detector", page_icon="🕵️", layout="centered")
@@ -93,6 +130,7 @@ if file:
             path = tmp.name
         with st.spinner("Tahlil qilinmoqda..."):
             probs = predict_video(path, model)
+        os.remove(path)
         if probs is None:
             st.error("Videodan kadr o'qib bo'lmadi.")
         else:
